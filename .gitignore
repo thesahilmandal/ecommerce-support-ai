@@ -31,4 +31,4 @@ pgdata/
 # IDE & OS clutter
 .DS_Store
 Thumbs.db
-.vscode/*.log
+.vscode/
