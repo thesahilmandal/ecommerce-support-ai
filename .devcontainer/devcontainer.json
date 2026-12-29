@@ -1,0 +1,28 @@
+{
+  "name": "E-Commerce Support AI (Python 3.11 + pgvector)",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "remoteUser": "vscode",
+  "forwardPorts": [8000, 8501, 11434],
+  "portsAttributes": {
+    "8000": {
+      "label": "FastAPI Backend"
+    },
+    "8501": {
+      "label": "Trace Inspector UI"
+    },
+    "11434": {
+      "label": "Ollama Local LLM"
+    }
+  },
+  "postCreateCommand": "pip install --no-cache-dir uv",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "charliermarsh.ruff"
+      ]
+    }
+  }
+}
