@@ -13,6 +13,24 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: support_user
+          POSTGRES_PASSWORD: support_password
+          POSTGRES_DB: ecommerce_support
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U support_user -d ecommerce_support"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://support_user:support_password@localhost:5432/ecommerce_support
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
