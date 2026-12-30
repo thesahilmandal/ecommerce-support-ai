@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Generate and validate the 100-case golden evaluation dataset (data/eval/eval_cases.json)."""
 
 import json
