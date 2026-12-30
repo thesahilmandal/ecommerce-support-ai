@@ -219,6 +219,7 @@ def _serialize_policy_search(result: PolicySearchResult) -> dict[str, Any]:
                 "section_title": chunk.section_title,
                 "category": chunk.category,
                 "content": chunk.content,
+                "rrf_score": chunk.rrf_score,
                 "rerank_score": chunk.rerank_score,
             }
             for chunk in result.results
