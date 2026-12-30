@@ -16,7 +16,7 @@
       "label": "Ollama Local LLM"
     }
   },
-  "postCreateCommand": "pip install --no-cache-dir uv",
+  "postCreateCommand": "pip install --no-cache-dir uv && (command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)) && curl -fsSL https://ollama.com/install.sh | sh",
   "customizations": {
     "vscode": {
       "extensions": [
