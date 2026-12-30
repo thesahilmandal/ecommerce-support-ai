@@ -12,10 +12,13 @@ import argparse
 import json
 import os
 import platform
+import time
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from openai import APIConnectionError, APITimeoutError, RateLimitError
 
 from eval.baseline_naive import NaiveRAGRunner
 from eval.db_reset import reset_eval_state, snapshot_db_side_effects
@@ -38,6 +41,54 @@ from src.router import warmup_intent_router
 DEFAULT_DATASET_PATH = Path("data/eval/eval_cases.json")
 DEFAULT_CHECKPOINT_DIR = Path("data/eval/checkpoints")
 DEFAULT_OUTPUT_PATH = Path("data/eval/benchmark_results.md")
+
+
+class _RateLimitRetryingClient:
+    """Wraps an LLM client with exponential backoff for free-tier 429 rate limits."""
+
+    def __init__(
+        self,
+        inner: Any,
+        *,
+        delay_seconds: float = 0.0,
+        max_retries: int = 6,
+    ) -> None:
+        self._inner = inner
+        self._delay_seconds = max(0.0, delay_seconds)
+        self._max_retries = max_retries
+
+    @property
+    def fast_model(self) -> str:
+        return self._inner.fast_model
+
+    @property
+    def complex_model(self) -> str:
+        return self._inner.complex_model
+
+    def select_model(self, route_tier: Any) -> str:
+        return self._inner.select_model(route_tier)
+
+    def complete(self, *args: Any, **kwargs: Any) -> Any:
+        for attempt in range(self._max_retries + 1):
+            if self._delay_seconds > 0:
+                time.sleep(self._delay_seconds)
+            try:
+                return self._inner.complete(*args, **kwargs)
+            except (RateLimitError, APITimeoutError, APIConnectionError) as exc:
+                if attempt >= self._max_retries:
+                    raise
+                wait_s = min(60.0, (2.0**attempt) * 2.0)
+                print(
+                    f"  [retry {attempt + 1}/{self._max_retries}] "
+                    f"{type(exc).__name__}; sleeping {wait_s:.0f}s...",
+                    flush=True,
+                )
+                time.sleep(wait_s)
+        raise RuntimeError("Unreachable retry exhaustion")
+
+    def close(self) -> None:
+        if hasattr(self._inner, "close"):
+            self._inner.close()
 
 
 def load_eval_cases(
@@ -222,12 +273,18 @@ def run_benchmark(
     checkpoint_dir: Path,
     resume: bool,
     llm_client: Any | None = None,
+    delay_seconds: float = 0.0,
     database_url: str | None = None,
     verbose: bool = True,
 ) -> tuple[dict[SystemName, list[CaseEvaluationRecord]], dict[SystemName, SystemMetricsSummary]]:
     """Execute selected systems over cases with per-case DB resets and JSONL checkpoints."""
     owned_client = llm_client is None
-    client = llm_client or OpenAICompatibleLLMClient()
+    raw_client = llm_client or OpenAICompatibleLLMClient()
+    client = (
+        _RateLimitRetryingClient(raw_client, delay_seconds=delay_seconds)
+        if owned_client
+        else raw_client
+    )
 
     records_by_system: dict[SystemName, list[CaseEvaluationRecord]] = {}
     summaries: dict[SystemName, SystemMetricsSummary] = {}
@@ -335,6 +392,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--hardware-note", type=str, default=None)
+    parser.add_argument("--delay-seconds", type=float, default=0.0)
     return parser.parse_args()
 
 
@@ -358,6 +416,7 @@ def main() -> None:
             systems=args.systems,
             checkpoint_dir=args.checkpoint_dir,
             resume=args.resume,
+            delay_seconds=args.delay_seconds,
         )
     finally:
         close_pool()
