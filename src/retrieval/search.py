@@ -21,7 +21,7 @@ DEFAULT_LEXICAL_TOP_K = 15
 DEFAULT_RRF_K = 60
 DEFAULT_RRF_POOL_SIZE = 12
 DEFAULT_FINAL_TOP_K = 3
-DEFAULT_REFUSAL_THRESHOLD = -1.5
+DEFAULT_REFUSAL_THRESHOLD = -5.5
 RERANKER_MAX_LENGTH = 256
 RERANKER_MICRO_BATCH_SIZE = 4
 
@@ -154,7 +154,8 @@ def warmup_retrieval_models(
     get_embedding_model(embedding_model_name)
     reranker = get_reranker_model(reranker_model_name)
     embed_query("warmup policy query", model_name=embedding_model_name)
-    reranker.score_pairs([("warmup policy query", "warmup policy content")])
+    sample_passage = " ".join(["policy"] * 120)
+    reranker.score_pairs([("warmup policy query", sample_passage)] * RERANKER_MICRO_BATCH_SIZE)
 
 
 def _build_relaxed_or_query(query: str) -> str:
