@@ -27,6 +27,7 @@ RERANKER_MICRO_BATCH_SIZE = 4
 
 _RELAXED_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:[.,][0-9]+)?")
 _BOOLEAN_OPERATORS = frozenset({"and", "or", "not"})
+_STAGE_A_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="retrieval-stage-a")
 
 
 @dataclass(frozen=True)
@@ -359,22 +360,21 @@ def search_policies(
     started = time.perf_counter()
 
     # Stage A: Run dense (embed + pgvector) and lexical (Postgres FTS) concurrently
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        dense_future = executor.submit(
-            _dense_retrieve,
-            cleaned_query,
-            top_k=dense_top_k,
-            database_url=database_url,
-            embedding_model_name=embedding_model_name,
-        )
-        lexical_future = executor.submit(
-            _lexical_retrieve,
-            cleaned_query,
-            top_k=lexical_top_k,
-            database_url=database_url,
-        )
-        dense_hits = dense_future.result()
-        lexical_hits = lexical_future.result()
+    dense_future = _STAGE_A_EXECUTOR.submit(
+        _dense_retrieve,
+        cleaned_query,
+        top_k=dense_top_k,
+        database_url=database_url,
+        embedding_model_name=embedding_model_name,
+    )
+    lexical_future = _STAGE_A_EXECUTOR.submit(
+        _lexical_retrieve,
+        cleaned_query,
+        top_k=lexical_top_k,
+        database_url=database_url,
+    )
+    dense_hits = dense_future.result()
+    lexical_hits = lexical_future.result()
 
     # Stage B: Reciprocal Rank Fusion into unified candidate pool
     fused_pool = fuse_with_rrf(
