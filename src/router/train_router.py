@@ -1,5 +1,4 @@
 import csv
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,27 +9,12 @@ from sklearn.metrics import accuracy_score, classification_report, confusion_mat
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DATASET_PATH = PROJECT_ROOT / "data" / "router" / "intent_dataset.csv"
-DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "intent_router.joblib"
-
-INTENT_LABELS: tuple[str, ...] = (
-    "simple_tracking",
-    "policy_question",
-    "refund_or_dispute",
-    "out_of_scope",
+from src.router.preprocessing import (
+    DEFAULT_DATASET_PATH,
+    DEFAULT_MODEL_PATH,
+    INTENT_LABELS,
+    normalize_router_text,
 )
-
-_ORDER_ID_RE = re.compile(r"#?\bord[\s_-]*\d+\b", flags=re.IGNORECASE)
-_ITEM_ID_RE = re.compile(r"\bitem[\s_-]*\d+[\s_-]*\d+\b", flags=re.IGNORECASE)
-
-
-def normalize_router_text(text: str) -> str:
-    """Lowercase text and normalize order/item IDs so unseen IDs generalize cleanly."""
-    lowered = text.lower()
-    lowered = _ITEM_ID_RE.sub(" item_id_ref ", lowered)
-    lowered = _ORDER_ID_RE.sub(" order_id_ref ", lowered)
-    return lowered
 
 
 @dataclass(frozen=True)
