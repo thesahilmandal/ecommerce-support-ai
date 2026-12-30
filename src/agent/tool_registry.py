@@ -34,7 +34,7 @@ class GetRecentOrdersArgs(_StrictToolArgs):
         default=5,
         ge=1,
         le=20,
-        description="Maximum number of recent orders to return (1 to 20, default 5).",
+        description="Number of recent orders to return (use default 5 so orders are not missed).",
     )
 
 
@@ -172,6 +172,41 @@ def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
     return f"Invalid arguments for tool '{tool_name}': " + "; ".join(details)
 
 
+def _strip_sku_from_items(items: Any) -> Any:
+    """Omit unused SKU codes from LLM tool observations so small models use item_id."""
+    if not isinstance(items, list):
+        return items
+    return [
+        {k: v for k, v in item.items() if k != "sku"} if isinstance(item, dict) else item
+        for item in items
+    ]
+
+
+def _eligibility_next_action(payload: dict[str, Any]) -> str:
+    """Provide an explicit next-step directive derived deterministically from verdict."""
+    verdict = str(payload.get("verdict") or "")
+    order_id = str(payload.get("order_id") or "")
+    item_id = str(payload.get("item_id") or "")
+
+    if verdict == "ELIGIBLE_AUTO_REFUND":
+        return (
+            "Eligible for automatic refund. If the customer requested or confirmed the refund, "
+            f"call create_refund_request now with order_id='{order_id}', "
+            f"item_id='{item_id}', and the return/defect reason before replying."
+        )
+    if verdict == "ESCALATE_HIGH_VALUE":
+        return (
+            "Auto-refund is blocked above ₹2,000 [Policy: §4.1]. Do NOT call "
+            "create_refund_request. Call escalate_to_human now with "
+            f"order_id='{order_id}', reason_code='ESCALATE_HIGH_VALUE', "
+            "a concise summary, and policy_reference='§4.1' before replying."
+        )
+    return (
+        "Not eligible for automatic refund. Do NOT call create_refund_request. "
+        "Explain reason_detail clearly and cite the applicable [Policy: §X.Y] section."
+    )
+
+
 def _serialize_policy_search(result: PolicySearchResult) -> dict[str, Any]:
     return {
         "query": result.query,
@@ -206,8 +241,8 @@ class ToolRegistry:
             "get_order_status": _ToolSpec(
                 name="get_order_status",
                 description=(
-                    "Fetch live order tracking status, delivery dates, courier info, "
-                    "and line items (with item_id) for an order belonging to the customer."
+                    "Fetch live status, delivery dates, and line items (with item_id) "
+                    "when order_id is already known."
                 ),
                 args_model=GetOrderStatusArgs,
                 handler=self._run_get_order_status,
@@ -215,8 +250,8 @@ class ToolRegistry:
             "get_recent_orders": _ToolSpec(
                 name="get_recent_orders",
                 description=(
-                    "List the customer's most recent orders and line items "
-                    "(with order_id and item_id). Use when no order ID is provided."
+                    "List recent orders and line items (default limit=5). "
+                    "ONLY use when no order_id is provided."
                 ),
                 args_model=GetRecentOrdersArgs,
                 handler=self._run_get_recent_orders,
@@ -224,8 +259,8 @@ class ToolRegistry:
             "check_return_eligibility": _ToolSpec(
                 name="check_return_eligibility",
                 description=(
-                    "Deterministically check whether a specific item in an order is eligible for "
-                    "automatic refund, requires human escalation, or is ineligible under policy."
+                    "Check return/refund eligibility directly when order_id and item_id are "
+                    "known. Call this BEFORE create_refund_request or escalate_to_human."
                 ),
                 args_model=CheckReturnEligibilityArgs,
                 handler=self._run_check_return_eligibility,
@@ -233,8 +268,8 @@ class ToolRegistry:
             "create_refund_request": _ToolSpec(
                 name="create_refund_request",
                 description=(
-                    "Create a refund request in Postgres for an eligible item. Enforces ownership, "
-                    "category rules, return windows, ₹2,000 auto-refund cap, and duplicate checks."
+                    "Create an auto-refund in Postgres immediately after "
+                    "check_return_eligibility returns verdict='ELIGIBLE_AUTO_REFUND'."
                 ),
                 args_model=CreateRefundRequestArgs,
                 handler=self._run_create_refund_request,
@@ -242,8 +277,8 @@ class ToolRegistry:
             "escalate_to_human": _ToolSpec(
                 name="escalate_to_human",
                 description=(
-                    "Create a human specialist escalation ticket (for example, high-value items "
-                    "above ₹2,000, suspected courier theft, or damage reviews)."
+                    "Create a human escalation ticket immediately after "
+                    "check_return_eligibility returns verdict='ESCALATE_HIGH_VALUE'."
                 ),
                 args_model=EscalateToHumanArgs,
                 handler=self._run_escalate_to_human,
@@ -374,7 +409,10 @@ class ToolRegistry:
             order_id=args.order_id,
             database_url=database_url,
         )
-        return res.model_dump(mode="json")
+        payload = res.model_dump(mode="json")
+        if "items" in payload:
+            payload["items"] = _strip_sku_from_items(payload["items"])
+        return payload
 
     def _run_get_recent_orders(
         self,
@@ -388,7 +426,15 @@ class ToolRegistry:
             limit=args.limit,
             database_url=database_url,
         )
-        return res.model_dump(mode="json")
+        payload = res.model_dump(mode="json")
+        for order in payload.get("orders", []):
+            if isinstance(order, dict) and "items" in order:
+                order["items"] = _strip_sku_from_items(order["items"])
+        payload["next_action"] = (
+            "When asking the customer to confirm an item, include its exact order_id, "
+            "item_id, product_name, and unit_price_inr. Never ask the customer for item_id."
+        )
+        return payload
 
     def _run_check_return_eligibility(
         self,
@@ -404,7 +450,9 @@ class ToolRegistry:
             reason=args.reason,
             database_url=database_url,
         )
-        return res.model_dump(mode="json")
+        payload = res.model_dump(mode="json")
+        payload["next_action"] = _eligibility_next_action(payload)
+        return payload
 
     def _run_create_refund_request(
         self,
@@ -420,7 +468,13 @@ class ToolRegistry:
             reason=args.reason,
             database_url=database_url,
         )
-        return res.model_dump(mode="json")
+        payload = res.model_dump(mode="json")
+        if payload.get("created") is True:
+            payload["next_action"] = (
+                "Refund created. Share the exact refund_id, amount_inr, status, "
+                "and cite [Policy: §3.1] and [Policy: §4.1]."
+            )
+        return payload
 
     def _run_escalate_to_human(
         self,
@@ -437,7 +491,13 @@ class ToolRegistry:
             policy_reference=args.policy_reference,
             database_url=database_url,
         )
-        return res.model_dump(mode="json")
+        payload = res.model_dump(mode="json")
+        if payload.get("created") is True:
+            payload["next_action"] = (
+                "Escalation ticket created. Share the exact ticket_id, priority, "
+                "and cite [Policy: §4.1] and [Policy: §4.3]."
+            )
+        return payload
 
     def _run_search_policy(
         self,
