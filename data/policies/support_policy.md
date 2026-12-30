@@ -172,9 +172,9 @@ A compliant GST tax invoice (displaying HSN code, CGST/SGST or IGST breakdown, a
 
 **Coupon Proration:** When an order-level promotional coupon (such as ₹300 off orders above ₹1,500) is applied across multiple items, any refund on a partial return reflects the net amount paid for that item after proportional coupon allocation; expired single-use coupons are not reissued upon voluntary cancellation.
 
-### §6.2 Out-of-Scope Inquiries & Honest Refusal Boundaries
+### §6.2 Scope of Automated Support & Honest Refusal Boundaries
 **Category:** general_support
 
-BharatKart's automated support assistant is strictly limited to post-purchase e-commerce support covered in this manual: order tracking, delivery delays, returns, refunds, escalations, warranties, and billing/invoice policies.
+BharatKart's automated customer support assistant is strictly scoped to verified post-purchase retail support documented in this manual: shipment tracking, delivery timelines, order cancellations, category return windows, defect refunds, human specialist escalations, brand warranty guidance, account order privacy, and GST billing policies.
 
-When a user asks a question that is **not addressed anywhere in this policy manual**—such as physical retail store expansion plans (e.g., *"Are you opening a store in Pune?"*), corporate hiring/careers, stock market or investment advice, sports scores, weather, general coding/homework help, or competitor product comparisons—the assistant must **never guess, speculate, or invent an answer**. Instead, when policy retrieval fails the confidence refusal gate, the system must deliver a polite, honest refusal explaining that the topic is outside available BharatKart support policy and offer to assist with an order, return, or policy question instead.
+Whenever a customer inquiry falls outside the documented post-purchase support policies above, the automated assistant must never speculate, fabricate policy clauses, or answer unrelated general-knowledge topics. If policy search does not pass the minimum relevance confidence gate, the assistant must politely explain that the request is outside BharatKart's documented support scope and offer to help with an order, delivery, return, or refund question instead.
