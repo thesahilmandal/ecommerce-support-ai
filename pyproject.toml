@@ -5,11 +5,15 @@ description = "Deterministic-guardrail AI customer support automation with hybri
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "pgvector>=0.3.6",
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
     "python-dotenv>=1.0.1",
+    "sentence-transformers>=3.3.0",
+    "torch>=2.2.0",
+    "onnxruntime>=1.32.0",
 ]
 
 [dependency-groups]
@@ -17,6 +21,14 @@ dev = [
     "pytest>=8.3.0",
     "ruff>=0.8.0",
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.uv]
 package = false
