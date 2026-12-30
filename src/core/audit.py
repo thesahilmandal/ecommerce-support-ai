@@ -7,11 +7,11 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from src.agent.llm_client import TokenUsage
 from src.api.schemas import (
     ExecutionTrace,
     RetrievedChunkTrace,
     StageLatenciesMs,
+    TokenUsage,
     ToolCallTrace,
 )
 from src.core.db import get_connection, get_transaction
@@ -140,7 +140,7 @@ def build_execution_trace(
     validation_retries_used: int,
     steps_taken: int,
     stage_latencies_ms: StageLatenciesMs,
-    token_usage: TokenUsage,
+    token_usage: Any,
 ) -> ExecutionTrace:
     """Assemble a PII-masked ExecutionTrace from an orchestrator turn's telemetry."""
     retrieved_chunks: list[RetrievedChunkTrace] = []
@@ -250,7 +250,11 @@ def build_execution_trace(
         refusal_gate_triggered=refusal_gate_triggered,
         steps_taken=steps_taken,
         stage_latencies_ms=stage_latencies_ms,
-        token_usage=token_usage,
+        token_usage=TokenUsage(
+            prompt_tokens=int(getattr(token_usage, "prompt_tokens", 0) or 0),
+            completion_tokens=int(getattr(token_usage, "completion_tokens", 0) or 0),
+            total_tokens=int(getattr(token_usage, "total_tokens", 0) or 0),
+        ),
     )
     return sanitize_trace(trace)
 

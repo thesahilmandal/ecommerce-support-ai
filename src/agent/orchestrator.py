@@ -18,6 +18,9 @@ from src.agent.memory import (
     save_turn,
 )
 from src.agent.tool_registry import ToolExecutionOutcome, ToolRegistry
+from src.api.schemas import ExecutionTrace, StageLatenciesMs
+from src.api.schemas import TokenUsage as AuditTokenUsage
+from src.core.audit import build_execution_trace, generate_trace_id, save_audit_trace
 from src.router import (
     IntentClassification,
     IntentName,
@@ -121,7 +124,11 @@ class AgentTurnResult(BaseModel):
     completion_tokens: int = Field(default=0, ge=0)
     total_tokens: int = Field(default=0, ge=0)
     total_latency_ms: float = Field(default=0.0, ge=0.0)
+    stage_latencies_ms: StageLatenciesMs = Field(default_factory=StageLatenciesMs)
+    trace_id: str = ""
+    execution_trace: ExecutionTrace | None = None
     memory_saved: bool = False
+    audit_saved: bool = False
 
 
 def extract_policy_citations(text: str) -> list[str]:
@@ -261,6 +268,7 @@ class AgentOrchestrator:
         authenticated_customer_id: str,
         user_message: str,
         persist_memory: bool = True,
+        persist_audit: bool = True,
     ) -> AgentTurnResult:
         """Execute one full customer support turn from intent routing to Postgres save."""
         clean_message = user_message.strip()
@@ -270,8 +278,10 @@ class AgentOrchestrator:
         started = time.perf_counter()
 
         # Step 1: Phase 4 Intent Router & Prompt-Injection Safety Flagger
+        router_started = time.perf_counter()
         classification = self._classify_intent(clean_message)
         safety = self._scan_safety(clean_message)
+        router_latency_ms = (time.perf_counter() - router_started) * 1000.0
         effective_tier = (
             RouteTier.COMPLEX_PATH if safety.flagged else classification.route_tier
         )
@@ -296,6 +306,9 @@ class AgentOrchestrator:
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
+        llm_latency_ms = 0.0
+        retrieval_latency_ms = 0.0
+        tool_exec_latency_ms = 0.0
         steps_taken = 0
         validation_retries_used = 0
         refusal_gate_triggered = False
@@ -310,6 +323,7 @@ class AgentOrchestrator:
         # Step 3: Bounded state-machine loop (up to max_steps = 4)
         for step in range(1, self.max_steps + 1):
             steps_taken = step
+            llm_started = time.perf_counter()
             response = self.llm_client.complete(
                 messages=messages,
                 model=selected_model,
@@ -317,6 +331,7 @@ class AgentOrchestrator:
                 tools=tool_schemas,
                 temperature=0.0,
             )
+            llm_latency_ms += (time.perf_counter() - llm_started) * 1000.0
             model_used = response.model or selected_model
             prompt_tokens += response.usage.prompt_tokens
             completion_tokens += response.usage.completion_tokens
@@ -344,6 +359,7 @@ class AgentOrchestrator:
                     raw_arguments=followup_call.raw_arguments,
                     authenticated_customer_id=authenticated_customer_id,
                 )
+                tool_exec_latency_ms += followup_outcome.latency_ms
                 executed_tools.add(followup_call.name)
                 pending_eligibility = None
                 tool_traces.append(
@@ -376,6 +392,10 @@ class AgentOrchestrator:
                     raw_arguments=call.raw_arguments,
                     authenticated_customer_id=authenticated_customer_id,
                 )
+                if outcome.tool_name == "search_policy":
+                    retrieval_latency_ms += outcome.latency_ms
+                else:
+                    tool_exec_latency_ms += outcome.latency_ms
                 step_outcomes.append(outcome)
                 tool_traces.append(
                     ToolTraceEntry(
@@ -429,7 +449,7 @@ class AgentOrchestrator:
             terminated_by_max_steps = True
             final_reply = MAX_STEPS_FALLBACK_REPLY
 
-        # Step 5: Extract policy citations & save both user and assistant messages to Postgres
+        # Step 5: Extract citations, save conversation turn, & persist PII-masked audit trace
         citations = extract_policy_citations(final_reply)
         memory_saved = False
         if persist_memory:
@@ -442,7 +462,47 @@ class AgentOrchestrator:
             )
             memory_saved = True
 
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        stage_latencies = StageLatenciesMs(
+            router=round(router_latency_ms, 2),
+            retrieval=round(retrieval_latency_ms, 2),
+            tool_exec=round(tool_exec_latency_ms, 2),
+            llm=round(llm_latency_ms, 2),
+            total=elapsed_ms,
+        )
+        trace_id = generate_trace_id()
+        execution_trace = build_execution_trace(
+            trace_id=trace_id,
+            session_id=session_id,
+            customer_id=authenticated_customer_id,
+            user_message=clean_message,
+            assistant_reply=final_reply,
+            intent=classification.intent,
+            intent_confidence=classification.confidence,
+            route_tier=effective_tier,
+            model_used=model_used,
+            safety_flags=safety.safety_flags,
+            tool_traces=tool_traces,
+            citations=citations,
+            refusal_gate_triggered=refusal_gate_triggered,
+            terminated_by_max_steps=terminated_by_max_steps,
+            validation_retries_used=validation_retries_used,
+            steps_taken=steps_taken,
+            stage_latencies_ms=stage_latencies,
+            token_usage=AuditTokenUsage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+            ),
+        )
+        audit_saved = False
+        if persist_audit:
+            execution_trace = save_audit_trace(
+                execution_trace,
+                database_url=self.database_url,
+            )
+            audit_saved = True
+
         return AgentTurnResult(
             session_id=session_id,
             authenticated_customer_id=authenticated_customer_id,
@@ -461,6 +521,10 @@ class AgentOrchestrator:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
-            total_latency_ms=round(elapsed_ms, 2),
+            total_latency_ms=elapsed_ms,
+            stage_latencies_ms=stage_latencies,
+            trace_id=trace_id,
+            execution_trace=execution_trace,
             memory_saved=memory_saved,
+            audit_saved=audit_saved,
         )

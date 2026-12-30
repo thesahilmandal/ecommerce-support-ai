@@ -3,8 +3,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.agent.llm_client import TokenUsage
 from src.router import IntentName, RouteTier
+
+
+class TokenUsage(BaseModel):
+    """Normalized token accounting persisted in ExecutionTrace."""
+
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
 
 
 class RetrievedChunkTrace(BaseModel):
