@@ -313,7 +313,7 @@ def build_run_metadata(case_count: int, hardware_note: str | None = None) -> dic
         "Timestamp (UTC)": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "Cases Evaluated": str(case_count),
         "LLM Endpoint": cfg.llm_base_url,
-        "Fast / Complex Models": f"{cfg.llm_fast_model} / {cfg.llm_complex_model}",
+        "Fast / Complex Models": f"{cfg.fast_model} / {cfg.complex_model}",
         "Hardware": hardware_note or cpu_desc,
     }
 
