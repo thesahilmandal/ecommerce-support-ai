@@ -267,6 +267,19 @@ def save_audit_trace(
 
     with get_transaction(database_url) as conn:
         with conn.cursor() as cur:
+            fk_session_id: str | None = None
+            if clean_trace.session_id:
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM chat_sessions
+                    WHERE session_id = %s AND customer_id = %s;
+                    """,
+                    (clean_trace.session_id, clean_trace.customer_id),
+                )
+                if cur.fetchone() is not None:
+                    fk_session_id = clean_trace.session_id
+
             cur.execute(
                 """
                 INSERT INTO audit_logs (
@@ -281,12 +294,13 @@ def save_audit_trace(
                 )
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (trace_id) DO UPDATE SET
+                    session_id = EXCLUDED.session_id,
                     trace_payload = EXCLUDED.trace_payload,
                     total_latency_ms = EXCLUDED.total_latency_ms
                 """,
                 (
                     clean_trace.trace_id,
-                    clean_trace.session_id,
+                    fk_session_id,
                     clean_trace.customer_id,
                     clean_trace.intent,
                     clean_trace.model_used,
