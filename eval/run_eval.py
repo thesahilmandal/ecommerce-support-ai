@@ -4,8 +4,9 @@ Usage examples:
   # Fast 7-case stratified smoke run (1 case per bucket)
   uv run python -m eval.run_eval --per-category 1 --output /tmp/smoke_report.md
 
-  # Full 100-case benchmark with resumable JSONL checkpoints
-  uv run python -m eval.run_eval --resume --output data/eval/benchmark_results.md
+  # Full 100-case benchmark with resumable JSONL checkpoints and API pacing
+  uv run python -m eval.run_eval --resume --delay-seconds 0.5 \
+      --output data/eval/benchmark_results.md
 """
 
 import argparse
@@ -18,7 +19,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from openai import APIConnectionError, APITimeoutError, RateLimitError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    RateLimitError,
+)
 
 from eval.baseline_naive import NaiveRAGRunner
 from eval.db_reset import reset_eval_state, snapshot_db_side_effects
@@ -44,7 +50,7 @@ DEFAULT_OUTPUT_PATH = Path("data/eval/benchmark_results.md")
 
 
 class _RateLimitRetryingClient:
-    """Wraps an LLM client with exponential backoff for free-tier 429 rate limits."""
+    """Wraps an LLM client with exponential backoff for free-tier 429/5xx limits."""
 
     def __init__(
         self,
@@ -69,12 +75,18 @@ class _RateLimitRetryingClient:
         return self._inner.select_model(route_tier)
 
     def complete(self, *args: Any, **kwargs: Any) -> Any:
+        retryable = (
+            RateLimitError,
+            APITimeoutError,
+            APIConnectionError,
+            InternalServerError,
+        )
         for attempt in range(self._max_retries + 1):
             if self._delay_seconds > 0:
                 time.sleep(self._delay_seconds)
             try:
                 return self._inner.complete(*args, **kwargs)
-            except (RateLimitError, APITimeoutError, APIConnectionError) as exc:
+            except retryable as exc:
                 if attempt >= self._max_retries:
                     raise
                 wait_s = min(60.0, (2.0**attempt) * 2.0)
@@ -276,7 +288,10 @@ def run_benchmark(
     delay_seconds: float = 0.0,
     database_url: str | None = None,
     verbose: bool = True,
-) -> tuple[dict[SystemName, list[CaseEvaluationRecord]], dict[SystemName, SystemMetricsSummary]]:
+) -> tuple[
+    dict[SystemName, list[CaseEvaluationRecord]],
+    dict[SystemName, SystemMetricsSummary],
+]:
     """Execute selected systems over cases with per-case DB resets and JSONL checkpoints."""
     owned_client = llm_client is None
     raw_client = llm_client or OpenAICompatibleLLMClient()
@@ -343,7 +358,11 @@ def run_benchmark(
 
                 if verbose:
                     status_tag = "PASS" if rec.passed else "FAIL"
-                    reasons = f" | {','.join(rec.failure_reasons)}" if rec.failure_reasons else ""
+                    reasons = (
+                        f" | {','.join(rec.failure_reasons)}"
+                        if rec.failure_reasons
+                        else ""
+                    )
                     print(
                         f"[{sys_name:8s} {idx:3d}/{total}] {case.case_id} "
                         f"({case.category}) -> {status_tag} "
@@ -362,7 +381,10 @@ def run_benchmark(
     return records_by_system, summaries
 
 
-def build_run_metadata(case_count: int, hardware_note: str | None = None) -> dict[str, str]:
+def build_run_metadata(
+    case_count: int,
+    hardware_note: str | None = None,
+) -> dict[str, str]:
     """Capture model, endpoint, and hardware details for reproducible reporting."""
     cfg = get_settings()
     cpu_desc = f"{platform.machine()} ({os.cpu_count() or '?'} vCPU, {platform.system()})"
