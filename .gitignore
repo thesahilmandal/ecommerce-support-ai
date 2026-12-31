@@ -32,3 +32,4 @@ pgdata/
 .DS_Store
 Thumbs.db
 .vscode/
+data/eval/checkpoints/

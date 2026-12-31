@@ -422,7 +422,21 @@ def search_policies(
         )
     ]
     scored_chunks.sort(key=lambda item: (-item.rerank_score, -item.rrf_score, item.chunk_id))
-    final_results = scored_chunks[:top_k]
+    # Prefer distinct policy sections in top_k so duplicate chunks from one section
+    # do not crowd out other relevant sections; backfill only if fewer than top_k exist.
+    seen_sections: set[str] = set()
+    final_results: list[RetrievedPolicyChunk] = []
+    overflow: list[RetrievedPolicyChunk] = []
+    for chunk in scored_chunks:
+        if chunk.section_id not in seen_sections:
+            seen_sections.add(chunk.section_id)
+            final_results.append(chunk)
+        else:
+            overflow.append(chunk)
+        if len(final_results) >= top_k:
+            break
+    if len(final_results) < top_k:
+        final_results.extend(overflow[: top_k - len(final_results)])
 
     top_score = final_results[0].rerank_score if final_results else None
     passed_gate = top_score is not None and top_score >= refusal_threshold
