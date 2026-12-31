@@ -42,7 +42,14 @@ def reset_eval_state(database_url: str | None = None) -> dict[str, int]:
             )
             seed_present = int(cur.fetchone()[0])
 
-    if seed_present == 0:
+            # Ensure boundary-day seeded orders stay anchored to CURRENT_DATE across midnight UTC
+            cur.execute(
+                "SELECT (CURRENT_DATE - delivery_date) FROM orders WHERE order_id = 'ORD-1012';"
+            )
+            age_row = cur.fetchone()
+            dates_stale = (age_row is None) or (age_row[0] != 7)
+
+    if seed_present == 0 or dates_stale:
         seed_database(database_url=database_url)
 
     return deleted

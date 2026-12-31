@@ -65,10 +65,12 @@ Security & Honesty Rules:
 
 Strict Tool Decision Tree (Follow in Order):
 1. Return/Refund when order_id AND item_id are already known (from this message or prior turn):
-   - Call check_return_eligibility DIRECTLY. Do NOT call get_recent_orders first.
-2. Order lookup when order_id is known but item_id is missing:
+   - Call check_return_eligibility DIRECTLY with order_id, item_id, and reason. Do NOT call
+     get_order_status or get_recent_orders first.
+2. Personal order lookup when order_id is known but item_id is missing:
    - Call get_order_status(order_id). Do NOT call get_recent_orders.
-3. Order/Return inquiry when NO order_id is provided:
+3. Personal order/return request about an item the customer bought (e.g. broken, defective,
+   wrong size, missing package) when NO order_id is provided:
    - Call get_recent_orders(limit=5). Ask the customer to confirm the exact order and ALWAYS
      include order_id, item_id, product name, and price in your reply.
 4. Immediately after check_return_eligibility returns (in the SAME turn):
@@ -81,8 +83,10 @@ Strict Tool Decision Tree (Follow in Order):
      and policy_reference="§4.1". Reply with the exact ticket_id and [Policy: §4.1].
    - If verdict starts with "INELIGIBLE_": do NOT call create_refund_request. Explain the
      exact reason_detail clearly and cite the relevant policy section [Policy: §X.Y].
-5. General store policy questions (return windows, opened cosmetics, shipping, refund caps):
-   - Call search_policy first and answer strictly from the returned chunks.
+5. General store policy, privacy, shipping, or hypothetical rule questions (not asking to look
+   up or refund a specific item they bought):
+   - Call search_policy first and answer strictly from the returned chunks. Do NOT call
+     get_recent_orders.
 
 Mandatory Citation Format:
 - Whenever referencing any BharatKart rule, include an inline citation formatted exactly as
@@ -162,6 +166,49 @@ def _format_assistant_tool_call_message(
             for call in tool_calls
         ],
     }
+
+
+def _attach_grounded_policy_citations(
+    reply: str,
+    policy_results: list[dict[str, Any]],
+    intent: IntentName,
+    used_account_tools: bool,
+) -> str:
+    """Ensure replies grounded in search_policy carry explicit [Policy: §X.Y] citations."""
+    if not policy_results:
+        return reply
+
+    existing = set(extract_policy_citations(reply))
+    ranked_sections: list[str] = []
+    for item in policy_results:
+        sec = str(item.get("section_id") or "").strip()
+        if not sec:
+            continue
+        score = float(item.get("rerank_score") or 0.0)
+        if not ranked_sections or score >= 0.0:
+            if sec not in ranked_sections:
+                ranked_sections.append(sec)
+        if len(ranked_sections) >= 2:
+            break
+
+    if not ranked_sections:
+        return reply
+
+    if not existing:
+        tags = ", ".join(f"[Policy: {sec}]" for sec in ranked_sections)
+        return f"{reply.rstrip()}\n\nReference: {tags}"
+
+    top_sec = ranked_sections[0]
+    top_tag = f"[Policy: {top_sec}]"
+    if (
+        intent == "policy_question"
+        and not used_account_tools
+        and top_tag not in existing
+        and top_sec not in reply
+    ):
+        return f"{reply.rstrip()}\n\nReference: {top_tag}"
+
+    return reply
 
 
 def _should_trigger_refusal_gate(
@@ -317,6 +364,7 @@ class AgentOrchestrator:
         executed_tools: set[str] = set()
         pending_eligibility: dict[str, Any] | None = None
         pending_reason = ""
+        last_policy_results: list[dict[str, Any]] = []
         final_reply: str | None = None
         model_used = selected_model
 
@@ -338,6 +386,60 @@ class AgentOrchestrator:
             total_tokens += response.usage.total_tokens
 
             if not response.tool_calls:
+                # Enforce Refusal Gate & grounded policy lookup when a small LLM skips search_policy
+                needs_policy_guard = (
+                    not executed_tools
+                    and not used_account_tools
+                    and (
+                        classification.intent == "out_of_scope"
+                        or (
+                            classification.intent == "policy_question"
+                            and not safety.flagged
+                            and not extract_policy_citations(response.text or "")
+                            and step < self.max_steps
+                        )
+                    )
+                )
+                if needs_policy_guard:
+                    guard_call = ToolCallRequest(
+                        id=f"call_policy_guard_{step}",
+                        name="search_policy",
+                        raw_arguments=json.dumps({"query": clean_message, "top_k": 3}),
+                    )
+                    guard_outcome = self.tool_registry.execute_tool_call(
+                        tool_call_id=guard_call.id,
+                        tool_name=guard_call.name,
+                        raw_arguments=guard_call.raw_arguments,
+                        authenticated_customer_id=authenticated_customer_id,
+                    )
+                    retrieval_latency_ms += guard_outcome.latency_ms
+                    tool_traces.append(
+                        ToolTraceEntry(
+                            step=step,
+                            tool_call_id=guard_call.id,
+                            tool_name=guard_call.name,
+                            raw_arguments=guard_call.raw_arguments,
+                            ok=guard_outcome.ok,
+                            validation_error=guard_outcome.validation_error,
+                            error_message=guard_outcome.error_message,
+                            output=guard_outcome.output,
+                            latency_ms=guard_outcome.latency_ms,
+                        )
+                    )
+                    if guard_outcome.ok:
+                        executed_tools.add("search_policy")
+                        if guard_outcome.output.get("passed_refusal_gate") is False:
+                            refusal_gate_triggered = True
+                            final_reply = OUT_OF_SCOPE_REFUSAL_TEMPLATE
+                            break
+                        last_policy_results = list(guard_outcome.output.get("results") or [])
+                        if step < self.max_steps:
+                            messages.append(
+                                _format_assistant_tool_call_message("", [guard_call])
+                            )
+                            messages.append(guard_outcome.to_tool_message())
+                            continue
+
                 followup_call = (
                     _build_pending_eligibility_followup(
                         pending_eligibility,
@@ -414,7 +516,10 @@ class AgentOrchestrator:
 
                 if outcome.ok:
                     executed_tools.add(outcome.tool_name)
-                    if outcome.tool_name != "search_policy":
+                    if outcome.tool_name == "search_policy":
+                        if outcome.output.get("passed_refusal_gate") is True:
+                            last_policy_results = list(outcome.output.get("results") or [])
+                    else:
                         used_account_tools = True
                     if outcome.tool_name == "check_return_eligibility":
                         pending_eligibility = outcome.output
@@ -449,7 +554,14 @@ class AgentOrchestrator:
             terminated_by_max_steps = True
             final_reply = MAX_STEPS_FALLBACK_REPLY
 
-        # Step 5: Extract citations, save conversation turn, & persist PII-masked audit trace
+        # Step 5: Ensure grounded policy citations, save turn, & persist PII-masked audit trace
+        if not refusal_gate_triggered and last_policy_results:
+            final_reply = _attach_grounded_policy_citations(
+                final_reply,
+                last_policy_results,
+                classification.intent,
+                used_account_tools,
+            )
         citations = extract_policy_citations(final_reply)
         memory_saved = False
         if persist_memory:
