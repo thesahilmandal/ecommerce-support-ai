@@ -87,6 +87,9 @@ class _RateLimitRetryingClient:
             try:
                 return self._inner.complete(*args, **kwargs)
             except retryable as exc:
+                err_lower = str(exc).lower()
+                if "per day" in err_lower or "(rpd)" in err_lower or "(tpd)" in err_lower:
+                    raise
                 if attempt >= self._max_retries:
                     raise
                 wait_s = min(60.0, (2.0**attempt) * 2.0)
@@ -138,7 +141,8 @@ def load_checkpoint(path: Path) -> dict[str, CaseEvaluationRecord]:
         if not stripped:
             continue
         rec = CaseEvaluationRecord.model_validate_json(stripped)
-        loaded[rec.case_id] = rec
+        if rec.error is None:
+            loaded[rec.case_id] = rec
     return loaded
 
 
