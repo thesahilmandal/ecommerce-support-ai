@@ -30,6 +30,7 @@ jobs:
 
     env:
       DATABASE_URL: postgresql://support_user:support_password@localhost:5432/ecommerce_support
+      HF_HOME: ${{ github.workspace }}/.cache/huggingface
 
     steps:
       - name: Checkout repository
@@ -45,11 +46,44 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Cache Hugging Face retrieval models
+        uses: actions/cache@v4
+        with:
+          path: .cache/huggingface
+          key: hf-models-v1-${{ runner.os }}
+
       - name: Install locked dependencies
         run: uv sync --frozen
 
       - name: Run Ruff linter
         run: uv run ruff check .
 
-      - name: Run deterministic test suite
+      - name: Bootstrap database, intent router, and policy index
+        run: |
+          uv run python -m db.migrate
+          uv run python -m db.seed.seed_data
+          uv run python -m src.router.train_router
+          uv run python -m src.retrieval.ingest
+
+      - name: Run deterministic test suite (unit, firewall, router, retrieval, API, eval, UI)
         run: uv run pytest -v -m "not live_llm"
+
+  docker-validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate root docker-compose.yml schema
+        run: docker compose config -q
+
+      - name: Build production Docker image
+        run: docker build -t ecommerce-support-ai:ci .
+
+      - name: Smoke-test container imports and trained router artifact
+        run: >-
+          docker run --rm ecommerce-support-ai:ci python -c
+          "import fastapi, streamlit; from pathlib import Path;
+          assert Path('/app/models/intent_router.joblib').exists();
+          print('Production image smoke test PASSED')"
