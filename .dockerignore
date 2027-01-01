@@ -1,0 +1,15 @@
+.git
+.github
+.devcontainer
+.venv
+.vscode
+.pytest_cache
+.ruff_cache
+.cache
+__pycache__
+*.py[cod]
+.env
+.env.local
+models/*.joblib
+data/eval/checkpoints
+pgdata
